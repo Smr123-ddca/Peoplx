@@ -33,10 +33,11 @@ def test_parse_arguments_defaults():
     sys_argv_backup = sys.argv
     try:
         sys.argv = ["optimize.py"]
-        args = parse_arguments()
+        args = parse_arguments([])
         assert Path(args.dataset_dir) == PROJECT_ROOT / "dataset"
         assert Path(args.ground_truth) == PROJECT_ROOT / "dataset" / "ground_truth.csv"
         assert Path(args.output_csv) == PROJECT_ROOT / "output" / "optimization_results.csv"
+        assert args.backend == "auto"
         assert args.device == "cpu"
     finally:
         sys.argv = sys_argv_backup

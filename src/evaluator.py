@@ -145,7 +145,11 @@ def evaluate_accuracy(
     for _, row in merged.iterrows():
         fname = row["image_filename"]
         category = row.get("dataset_category", "unknown")
-        pred_count = int(row.get(pred_col, 0))
+        raw_pred = row.get(pred_col, 0)
+        try:
+            pred_count = int(round(float(raw_pred))) if pd.notna(raw_pred) and str(raw_pred).strip() != "" else 0
+        except (ValueError, TypeError):
+            pred_count = 0
 
         actual_raw = row.get("actual_person_count", None)
 
@@ -294,12 +298,24 @@ def format_accuracy_summary(
         lines.append("-" * 72)
         lines.append("3. PERFORMANCE BENCHMARKING (CPU)")
         lines.append("-" * 72)
+        if benchmark_metrics.get("hardware_platform"):
+            lines.append(f"Hardware Platform               : {benchmark_metrics.get('hardware_platform')}")
+        if benchmark_metrics.get("backend_used"):
+            lines.append(f"Inference Backend               : {benchmark_metrics.get('backend_used')}")
+        if benchmark_metrics.get("image_size"):
+            lines.append(f"Image Resolution Used           : {benchmark_metrics.get('image_size')}x{benchmark_metrics.get('image_size')}")
+        if benchmark_metrics.get("conf_threshold") is not None:
+            lines.append(f"Confidence Threshold Used       : {benchmark_metrics.get('conf_threshold')}")
+        if benchmark_metrics.get("images_processed") is not None:
+            lines.append(f"Images Processed                : {benchmark_metrics.get('images_processed')}")
         lines.append(f"Model Loading Time              : {benchmark_metrics.get('model_loading_seconds', 0.0):.4f} s")
         lines.append(f"First-Image Warm-Up Latency     : {benchmark_metrics.get('warmup_inference_ms', 0.0):.1f} ms")
         lines.append(f"Steady-State Average Latency    : {benchmark_metrics.get('steady_state_inference_ms', 0.0):.1f} ms")
         lines.append(f"Average OpenCV Annotation Time  : {benchmark_metrics.get('avg_annotation_ms', 0.0):.1f} ms")
         lines.append(f"Average Image Saving Time       : {benchmark_metrics.get('avg_save_ms', 0.0):.1f} ms")
         lines.append(f"Total Processing Time           : {benchmark_metrics.get('total_pipeline_seconds', 0.0):.2f} s")
+        if benchmark_metrics.get("peak_ram_mb") is not None:
+            lines.append(f"Peak Process RAM Usage          : {benchmark_metrics.get('peak_ram_mb'):.2f} MB")
         lines.append("\nNote: First-image PyTorch/MKL warm-up is excluded from the steady-state")
         lines.append("average inference time and reported separately above.")
 

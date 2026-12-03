@@ -149,6 +149,74 @@ class TestPersonDetectorUnit:
         assert mock_yolo_cls.call_count == 1
         assert mock_yolo_inst.predict.call_count == 5
 
+    @patch("src.detector.YOLO")
+    def test_default_imgsz_for_pi3b_plus(self, mock_yolo_cls):
+        """Verify default image size is 320 for Raspberry Pi 3B+ optimization."""
+        detector = PersonDetector(conf_threshold=0.25, device="cpu")
+        assert detector.imgsz == 320
+
+    @patch("src.detector.YOLO")
+    def test_auto_backend_falls_back_to_pytorch(self, mock_yolo_cls):
+        """Verify backend='auto' uses PyTorch CPU fallback when no NCNN export exists."""
+        detector = PersonDetector(model_name_or_path="yolov8n.pt", backend="auto")
+        assert detector.active_backend == "pytorch"
+        assert detector.is_cpu is True
+
+    def test_explicit_ncnn_missing_raises_filenotfound(self, tmp_path):
+        """Verify requesting backend='ncnn' without NCNN model files raises clear FileNotFoundError."""
+        with pytest.raises(FileNotFoundError) as exc_info:
+            PersonDetector(model_name_or_path=tmp_path / "missing.pt", backend="ncnn")
+        assert "NCNN" in str(exc_info.value)
+
+    def test_standalone_ncnn_backend_with_mock(self, tmp_path):
+        """Verify optional NCNN backend parses param/bin, runs inference, and filters COCO person class."""
+        ncnn_dir = tmp_path / "yolov8n_ncnn_model"
+        ncnn_dir.mkdir(parents=True)
+        (ncnn_dir / "model.ncnn.param").write_text(
+            "7767517\n2 2\nInput in0 0 1 in0\nSplit out0 1 1 in0 out0\n",
+            encoding="utf-8",
+        )
+        (ncnn_dir / "model.ncnn.bin").write_bytes(b"\x00\x01")
+
+        # Build synthetic YOLOv8 raw NCNN output: shape (84, 2) -> transposed to (2, 84)
+        # Anchor 0: person (cls 0) conf 0.90 at center (160, 160), size (80, 120)
+        # Anchor 1: car (cls 2) conf 0.95 at center (80, 80), size (40, 40) -> rejected
+        raw_out = np.zeros((84, 2), dtype=np.float32)
+        raw_out[0:4, 0] = [160.0, 160.0, 80.0, 120.0]
+        raw_out[4 + 0, 0] = 0.90
+        raw_out[0:4, 1] = [80.0, 80.0, 40.0, 40.0]
+        raw_out[4 + 2, 1] = 0.95
+
+        mock_net_inst = MagicMock()
+        mock_extractor = MagicMock()
+        mock_extractor.extract.return_value = (0, raw_out)
+        mock_net_inst.create_extractor.return_value = mock_extractor
+
+        mock_ncnn_mod = MagicMock()
+        mock_ncnn_mod.Net.return_value = mock_net_inst
+        mock_ncnn_mod.Mat.PixelType.PIXEL_BGR2RGB = 1
+        mock_ncnn_mod.Mat.from_pixels.return_value = MagicMock()
+
+        with patch("src.detector.ncnn", mock_ncnn_mod):
+            detector = PersonDetector(
+                model_name_or_path=ncnn_dir,
+                conf_threshold=0.25,
+                imgsz=320,
+                backend="ncnn",
+            )
+            assert detector.active_backend == "ncnn"
+            assert detector.is_cpu is True
+
+            img = np.zeros((320, 320, 3), dtype=np.uint8)
+            res = detector.detect(img)
+
+            assert res.count == 1
+            assert len(res.detections) == 1
+            assert res.detections[0]["class_id"] == 0
+            assert res.detections[0]["class_name"] == "person"
+            assert res.detections[0]["confidence"] == pytest.approx(0.90)
+            assert res.detections[0]["bbox"] == [120, 100, 200, 220]
+
 
 # =====================================================================
 # 2. REAL YOLO INFERENCE TESTS (Actual Weights & Sample Images)

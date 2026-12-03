@@ -8,23 +8,48 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
+from src.main import parse_arguments as parse_main_arguments
 from src.utils import (
     CATEGORIES,
     SUPPORTED_EXTENSIONS,
     collect_dataset_images,
     ensure_directories,
+    get_hardware_info,
+    get_peak_memory_mb,
     save_results_to_csv,
 )
 
 
 class TestPipelineIntegration:
-    """Tests verifying directory setup, image discovery, and CSV results formatting."""
+    """Tests verifying directory setup, CLI args, telemetry, image discovery, and CSV results formatting."""
+
+    def test_main_cli_arguments_include_imgsz_and_backend(self):
+        """Verify src/main.py supports --imgsz (default 320) and --backend without crashing."""
+        args_default = parse_main_arguments([])
+        assert args_default.imgsz == 320
+        assert args_default.conf == 0.25
+        assert args_default.backend == "auto"
+        assert args_default.device == "cpu"
+
+        args_custom = parse_main_arguments(["--imgsz", "416", "--conf", "0.15", "--backend", "pytorch"])
+        assert args_custom.imgsz == 416
+        assert args_custom.conf == 0.15
+        assert args_custom.backend == "pytorch"
+
+    def test_hardware_and_memory_helpers(self):
+        """Verify hardware info and peak RAM helpers return valid data safely."""
+        hw = get_hardware_info()
+        assert "os" in hw and "architecture" in hw and hw["cpu_cores"] >= 1
+        peak_mb = get_peak_memory_mb()
+        assert peak_mb is None or peak_mb > 0
 
     def test_ensure_directories(self, tmp_path):
-        """Verify all category subdirectories are created in dataset and output."""
-        paths = ensure_directories(tmp_path)
+        """Verify all category subdirectories are created in dataset, custom output, and models."""
+        custom_out = tmp_path / "custom_out"
+        paths = ensure_directories(tmp_path, output_dir=custom_out)
 
         assert paths["dataset"].is_dir()
+        assert paths["output"] == custom_out
         assert paths["output"].is_dir()
         assert paths["models"].is_dir()
 

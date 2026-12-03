@@ -41,6 +41,9 @@ models/*.pt
 models/*.onnx
 models/*.engine
 models/*.tflite
+models/*_ncnn_model/
+*.param
+*.bin
 
 # Ultralytics runs & local caches
 runs/

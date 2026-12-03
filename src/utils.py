@@ -1,11 +1,14 @@
 """
 utils.py
 --------
-Utility functions for file management, dataset scanning, and CSV export.
+Utility functions for file management, dataset scanning, system telemetry,
+and CSV export. Optimized for low-RAM CPU devices such as Raspberry Pi 3B+.
 """
 
+import os
+import platform
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 import pandas as pd
 
 # Supported image extensions (case-insensitive)
@@ -15,19 +18,25 @@ SUPPORTED_EXTENSIONS = (".jpg", ".jpeg", ".png")
 CATEGORIES = ("low_density", "medium_density", "high_density")
 
 
-def ensure_directories(project_root: Path) -> Dict[str, Path]:
+def ensure_directories(
+    project_root: Path,
+    dataset_dir: Optional[Path] = None,
+    output_dir: Optional[Path] = None,
+) -> Dict[str, Path]:
     """
     Ensure all required dataset, model, and output directories exist.
 
     Args:
         project_root: The root directory of the project.
+        dataset_dir: Optional custom dataset directory.
+        output_dir: Optional custom output directory.
 
     Returns:
         Dict mapping directory identifiers to their Path objects.
     """
     paths = {
-        "dataset": project_root / "dataset",
-        "output": project_root / "output",
+        "dataset": Path(dataset_dir) if dataset_dir is not None else project_root / "dataset",
+        "output": Path(output_dir) if output_dir is not None else project_root / "output",
         "models": project_root / "models",
     }
 
@@ -54,6 +63,8 @@ def collect_dataset_images(dataset_dir: Path) -> List[Tuple[Path, str]]:
         A list of tuples: (image_path, category_name)
     """
     collected = []
+    if not dataset_dir.exists():
+        return collected
 
     for category in CATEGORIES:
         category_dir = dataset_dir / category
@@ -66,6 +77,54 @@ def collect_dataset_images(dataset_dir: Path) -> List[Tuple[Path, str]]:
                 collected.append((file_path, category))
 
     return collected
+
+
+def get_peak_memory_mb() -> Optional[float]:
+    """
+    Measure peak resident memory (RSS) usage of the current process in MiB.
+
+    Uses Python's standard-library `resource` module on Linux/macOS (Raspberry Pi OS),
+    and falls back to `psutil` on Windows.
+
+    Returns:
+        Peak RAM in MB (float), or None if unavailable.
+    """
+    # Standard-library POSIX measurement (zero external dependencies on Raspberry Pi OS)
+    try:
+        import resource  # Available on Linux/macOS
+
+        max_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        # Linux reports ru_maxrss in KiB; macOS reports in bytes
+        if platform.system() == "Darwin":
+            return round(max_rss / (1024.0 * 1024.0), 2)
+        return round(max_rss / 1024.0, 2)
+    except ImportError:
+        pass
+
+    # Cross-platform fallback via psutil (useful on Windows)
+    try:
+        import psutil
+
+        mem_info = psutil.Process(os.getpid()).memory_info()
+        peak_bytes = getattr(mem_info, "peak_wset", mem_info.rss)
+        return round(peak_bytes / (1024.0 * 1024.0), 2)
+    except Exception:
+        return None
+
+
+def get_hardware_info() -> Dict[str, Any]:
+    """
+    Collect basic non-identifying hardware & runtime details for benchmark logs.
+
+    Returns:
+        Dict with OS platform, architecture, CPU cores, and Python version.
+    """
+    return {
+        "os": platform.system(),
+        "architecture": platform.machine(),
+        "python_version": platform.python_version(),
+        "cpu_cores": os.cpu_count() or 1,
+    }
 
 
 # Standard CSV columns
