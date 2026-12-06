@@ -1,5 +1,7 @@
 # Crowd Estimation Project - Standard PC / Windows Dependencies (CPU)
 
+Flask>=3.0.0,<4.0.0
+Werkzeug>=3.0.0,<4.0.0
 ultralytics>=8.0.0,<9.0.0
 opencv-python>=4.8.0,!=4.13.0.90
 numpy>=1.23.0,<2.3.0

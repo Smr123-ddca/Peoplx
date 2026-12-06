@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block title %}Peoplx — Crowd Estimation{% endblock %}</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body>
+    <aside class="sidebar">
+        <div class="brand">
+            <span class="brand-name">PEOPLX</span>
+            <span class="brand-tag">RPi-3B+</span>
+        </div>
+        <ul class="nav-list">
+            <li>
+                <a href="{{ url_for('pages.dashboard') }}" class="nav-link {% if active_page == 'dashboard' %}active{% endif %}">
+                    Dashboard
+                </a>
+            </li>
+            <li>
+                <a href="{{ url_for('pages.processing') }}" class="nav-link {% if active_page == 'processing' %}active{% endif %}">
+                    Image Processing
+                </a>
+            </li>
+            <li>
+                <a href="{{ url_for('pages.samples') }}" class="nav-link {% if active_page == 'samples' %}active{% endif %}">
+                    Sample Images
+                </a>
+            </li>
+            <li>
+                <a href="{{ url_for('pages.history') }}" class="nav-link {% if active_page == 'history' %}active{% endif %}">
+                    History
+                </a>
+            </li>
+            <li>
+                <a href="{{ url_for('pages.hardware') }}" class="nav-link {% if active_page == 'hardware' %}active{% endif %}">
+                    Hardware Status
+                </a>
+            </li>
+        </ul>
+        <div class="sidebar-footer mono">
+            <div>ARCH: {{ system.architecture }}</div>
+            <div>BACKEND: {{ model.backend }}</div>
+            <div>IMGSZ: {{ model.imgsz }}x{{ model.imgsz }}</div>
+        </div>
+    </aside>
+
+    <div class="content-wrapper">
+        <header class="topbar">
+            <div class="topbar-title">{% block page_heading %}Dashboard{% endblock %}</div>
+            <div class="status-pills">
+                <div class="pill">
+                    <span id="topbar-status-dot" class="dot online"></span>
+                    <span id="topbar-status-text">{{ state.system_status }}</span>
+                </div>
+                <div class="pill">
+                    <span id="topbar-led-green" class="dot {% if hardware.leds.green_on %}green{% endif %}" title="Green LED"></span>
+                    <span id="topbar-led-red" class="dot {% if hardware.leds.red_on %}red{% endif %}" title="Red LED"></span>
+                    <span id="topbar-led-text">LED: {{ hardware.leds.state }}</span>
+                </div>
+                <div class="pill muted">
+                    GPIO: {{ hardware.mode | upper }}
+                </div>
+            </div>
+        </header>
+
+        <main class="main-area">
+            <div id="global-process-feedback" class="feedback" style="display: none;"></div>
+            {% block content %}{% endblock %}
+        </main>
+    </div>
+
+    <script src="{{ url_for('static', filename='js/dashboard.js') }}"></script>
+    {% block scripts %}{% endblock %}
+</body>
+</html>

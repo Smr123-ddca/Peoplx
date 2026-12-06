@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}History — Peoplx{% endblock %}
+{% block page_heading %}Processing History (SQLite Local Store){% endblock %}
+
+{% block content %}
+<div class="panel">
+    <div class="panel-header">
+        <span class="panel-title">Processed Image Records ({{ records | length }})</span>
+        <div class="controls-bar" style="margin-top: 0;">
+            <button type="button" class="btn" onclick="Peoplx.clearHistory(false)">Clear DB Log Only</button>
+            <button type="button" class="btn btn-danger" onclick="Peoplx.clearHistory(true)">Clear History &amp; Stored Files</button>
+        </div>
+    </div>
+
+    {% if records %}
+    <div style="overflow-x: auto;">
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>Preview</th>
+                    <th>Image Name</th>
+                    <th>Source</th>
+                    <th>Est. Count</th>
+                    <th>Duration</th>
+                    <th>Config</th>
+                    <th>Status</th>
+                    <th>Timestamp</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in records %}
+                <tr>
+                    <td>
+                        {% if row.annotated_url %}
+                        <a href="{{ row.annotated_url }}" target="_blank">
+                            <img class="thumb-sm" src="{{ row.annotated_url }}" alt="Result preview" loading="lazy">
+                        </a>
+                        {% elif row.original_url %}
+                        <img class="thumb-sm" src="{{ row.original_url }}" alt="Source" loading="lazy">
+                        {% else %}
+                        <span class="muted mono">--</span>
+                        {% endif %}
+                    </td>
+                    <td class="mono">{{ row.image_name }}</td>
+                    <td class="mono muted">{{ row.source_type }}</td>
+                    <td class="mono"><strong>{{ row.estimated_count }}</strong></td>
+                    <td class="mono">{{ "%.2f"|format(row.processing_time_seconds) }}s</td>
+                    <td class="mono muted">{{ row.imgsz }}px / c={{ row.conf_threshold }} ({{ row.backend_used }})</td>
+                    <td class="mono" style="color: {% if row.status == 'SUCCESS' %}var(--success-green){% else %}var(--error-red){% endif %};">
+                        {{ row.status }}
+                    </td>
+                    <td class="mono muted">{{ row.created_at }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p class="muted mono">No processing history recorded yet. Upload or process a sample image first.</p>
+    {% endif %}
+</div>
+{% endblock %}

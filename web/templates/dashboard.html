@@ -1,0 +1,104 @@
+{% extends "base.html" %}
+{% block title %}Dashboard — Peoplx{% endblock %}
+{% block page_heading %}System Overview & Quick Inference{% endblock %}
+
+{% block content %}
+<div class="metrics-row">
+    <div class="panel">
+        <div class="metric-label">Estimated Crowd Count</div>
+        <div class="metric-value" id="metric-count">{{ state.latest_count if state.latest_count is not none else "--" }}</div>
+        <div class="metric-sub" id="metric-count-sub">
+            {% if state.current_image_name %}{{ state.current_source }}: {{ state.current_image_name }}{% else %}Awaiting input{% endif %}
+        </div>
+    </div>
+    <div class="panel">
+        <div class="metric-label">Processing Duration</div>
+        <div class="metric-value" id="metric-time">
+            {% if state.latest_processing_time is not none %}{{ "%.2f"|format(state.latest_processing_time) }}s{% else %}--{% endif %}
+        </div>
+        <div class="metric-sub" id="metric-model-sub">{{ model.backend }} | imgsz={{ model.imgsz }} | conf={{ model.conf }}</div>
+    </div>
+    <div class="panel">
+        <div class="metric-label">CPU &amp; Memory Usage</div>
+        <div class="metric-value" id="metric-cpu-ram">{% if system.cpu_percent is not none %}{{ system.cpu_percent }}%{% else %}--{% endif %}</div>
+        <div class="metric-sub" id="metric-ram-sub">
+            {% if system.ram %}RAM: {{ system.ram.used_mb }} / {{ system.ram.total_mb }} MB{% else %}RAM: --{% endif %}
+        </div>
+    </div>
+    <div class="panel">
+        <div class="metric-label">GPIO &amp; Display State</div>
+        <div class="metric-value" id="metric-hw-mode">{{ hardware.mode | upper }}</div>
+        <div class="metric-sub" id="metric-hw-sub">{{ hardware.display.lines | join(" | ") }}</div>
+    </div>
+</div>
+
+<div class="panel">
+    <div class="panel-header">
+        <span class="panel-title">Quick Image Upload</span>
+        <span class="mono muted">JPG / JPEG / PNG (max 10 MB)</span>
+    </div>
+    <div id="upload-dropzone" class="dropzone">
+        <input id="upload-file-input" type="file" accept=".jpg,.jpeg,.png" style="display: none;">
+        <div>Drag &amp; drop a crowd image here, or choose a file from your laptop/phone</div>
+        <div class="controls-bar" style="justify-content: center;">
+            <button id="upload-browse-btn" type="button" class="btn">Browse Files</button>
+            <button id="upload-reset-btn" type="button" class="btn">Clear</button>
+        </div>
+    </div>
+    <div id="upload-feedback" class="feedback" style="display: none;"></div>
+    <div class="controls-bar">
+        <label class="mono muted">Confidence:
+            <select id="cfg-conf" class="select-input">
+                <option value="0.15">0.15</option>
+                <option value="0.25" selected>0.25</option>
+                <option value="0.35">0.35</option>
+            </select>
+        </label>
+        <label class="mono muted">Resolution:
+            <select id="cfg-imgsz" class="select-input">
+                <option value="320" {% if model.imgsz == 320 %}selected{% endif %}>320x320 (Pi 3B+ Default)</option>
+                <option value="416" {% if model.imgsz == 416 %}selected{% endif %}>416x416</option>
+                <option value="640" {% if model.imgsz == 640 %}selected{% endif %}>640x640</option>
+            </select>
+        </label>
+        <button type="button" class="btn btn-primary js-process-btn" onclick="Peoplx.processSource('upload')">
+            Process Uploaded Image
+        </button>
+        <button type="button" class="btn js-process-btn" onclick="Peoplx.processSource('sample')">
+            Process Selected Sample
+        </button>
+    </div>
+</div>
+
+<div class="panel">
+    <div class="panel-header">
+        <span class="panel-title">Latest Estimation Result</span>
+        <div class="mono muted">
+            Count: <strong id="res-count">{{ state.latest_count if state.latest_count is not none else "--" }}</strong> |
+            Time: <span id="res-time">{% if state.latest_processing_time is not none %}{{ state.latest_processing_time }} s{% else %}--{% endif %}</span> |
+            Conf: <span id="res-conf">{{ state.latest_conf if state.latest_conf is not none else model.conf }}</span> |
+            Engine: <span id="res-backend">{{ state.latest_backend or model.backend }}</span>
+        </div>
+    </div>
+    <div class="two-col">
+        <div>
+            <div class="metric-label">Original Image</div>
+            <div class="image-frame">
+                <img id="result-original-img" src="{{ state.original_preview_url or '' }}" alt="Original preview" style="{% if not state.original_preview_url %}display:none;{% endif %}">
+                <span id="result-original-empty" class="muted mono" style="{% if state.original_preview_url %}display:none;{% endif %}">No image selected</span>
+            </div>
+        </div>
+        <div>
+            <div class="metric-label">Processed Image (Bounding Boxes)</div>
+            <div class="image-frame">
+                <img id="result-annotated-img" src="{{ state.annotated_preview_url or '' }}" alt="Annotated preview" style="{% if not state.annotated_preview_url %}display:none;{% endif %}">
+                <span id="result-annotated-empty" class="muted mono" style="{% if state.annotated_preview_url %}display:none;{% endif %}">Run processing to generate detections</span>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/upload.js') }}"></script>
+{% endblock %}

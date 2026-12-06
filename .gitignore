@@ -64,6 +64,12 @@ output/*.txt
 output/*.json
 !output/**/.gitkeep
 
+# Local web runtime uploads, processed images & SQLite history DB
+data/uploads/*
+data/processed/*
+data/history/*
+!data/**/.gitkeep
+
 # Operating System & Editor Files
 .DS_Store
 Thumbs.db

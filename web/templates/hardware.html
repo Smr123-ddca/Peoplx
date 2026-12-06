@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+{% block title %}Hardware Status — Peoplx{% endblock %}
+{% block page_heading %}Raspberry Pi GPIO Hardware &amp; Display Monitor{% endblock %}
+
+{% block content %}
+{% if hardware.warning %}
+<div class="feedback err" style="margin-bottom: 16px;">
+    <strong>Hardware Notice:</strong> {{ hardware.warning }}
+</div>
+{% endif %}
+
+<div class="two-col">
+    <div class="panel">
+        <div class="panel-header">
+            <span class="panel-title">0.96&quot; I2C OLED Mirror (SSD1306 128x64 @ {{ hardware.display.i2c_address }})</span>
+            <span class="mono muted">{{ hardware.display.driver }}</span>
+        </div>
+        <div class="lcd-screen">
+            <div id="hw-display-line1">{{ hardware.display.lines[0] if hardware.display.lines|length > 0 else "CROWD COUNTER" }}</div>
+            <div id="hw-display-line2">{{ hardware.display.lines[1] if hardware.display.lines|length > 1 else "IMG: 0/0 --" }}</div>
+            <div id="hw-display-line3">{{ hardware.display.lines[2] if hardware.display.lines|length > 2 else "STS: READY" }}</div>
+            <div id="hw-display-line4">{{ hardware.display.lines[3] if hardware.display.lines|length > 3 else "CNT: --" }}</div>
+        </div>
+        {% if hardware.display.note %}
+        <div class="metric-sub" style="margin-top: 8px;">{{ hardware.display.note }}</div>
+        {% endif %}
+    </div>
+
+    <div class="panel">
+        <div class="panel-header">
+            <span class="panel-title">LED State Machine &amp; Push Buttons</span>
+            <span class="mono muted">State: <span id="hw-led-state">{{ hardware.leds.state }}</span></span>
+        </div>
+        <div class="controls-bar" style="margin-top: 0; margin-bottom: 12px;">
+            <div class="led-indicator">
+                <span id="hw-green-dot" class="dot {% if hardware.leds.green_on %}green{% endif %}"></span>
+                <span>Green LED (Success) — BCM {{ hardware.leds.green_pin_bcm }}</span>
+            </div>
+            <div class="led-indicator">
+                <span id="hw-red-dot" class="dot {% if hardware.leds.red_on %}red{% endif %}"></span>
+                <span>Red LED (Error) — BCM {{ hardware.leds.red_pin_bcm }}</span>
+            </div>
+        </div>
+        <div class="controls-bar">
+            <button type="button" class="btn" onclick="Peoplx.simulateHardwareButton('prev')">
+                Simulate Physical PREV (<span id="hw-prev-presses">{{ hardware.buttons.prev_presses }}</span>)
+            </button>
+            <button type="button" class="btn" onclick="Peoplx.simulateHardwareButton('next')">
+                Simulate Physical NEXT (<span id="hw-next-presses">{{ hardware.buttons.next_presses }}</span>)
+            </button>
+        </div>
+        <div class="metric-sub" style="margin-top: 8px;">
+            Selected Sample: <span id="sample-indicator">{{ state.selected_sample_index + 1 }} of {{ state.total_samples }}</span>
+            (<span id="sample-filename">{{ state.selected_sample.filename if state.selected_sample else "None" }}</span>)
+        </div>
+    </div>
+</div>
+
+<div class="panel">
+    <div class="panel-header">
+        <span class="panel-title">Centralized GPIO Pin Mapping (config.py — BCM Numbering)</span>
+        <span class="mono muted">Pin Confirmation: {{ "CONFIRMED" if hardware.pin_mapping_confirmed else "UNCONFIRMED" }}</span>
+    </div>
+    <table class="data-table">
+        <thead>
+            <tr>
+                <th>Component</th>
+                <th>BCM Pin</th>
+                <th>Physical Pin</th>
+                <th>Direction / Bus</th>
+                <th>Notes</th>
+                <th>Status</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for row in hardware.pin_table %}
+            <tr>
+                <td>{{ row.component }}</td>
+                <td class="mono">{{ row.bcm_pin }}</td>
+                <td class="mono">{{ row.physical_pin }}</td>
+                <td class="mono muted">{{ row.direction }}</td>
+                <td class="muted">{{ row.notes }}</td>
+                <td class="mono" style="color: {% if 'UNCONFIRMED' in row.status %}var(--warn-amber){% else %}var(--success-green){% endif %};">
+                    {{ row.status }}
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% endblock %}

@@ -3,9 +3,13 @@ detector.py
 -----------
 Pretrained YOLO model loader and inference engine for person detection.
 Configured for CPU execution and low-RAM edge deployment (Raspberry Pi 3B+).
-Supports both standard PyTorch CPU (.pt) and optional lightweight NCNN backend
-(*_ncnn_model/ with model.ncnn.param + model.ncnn.bin) while preserving a
-reliable PyTorch CPU fallback.
+
+Supported CPU Backends:
+- 'pytorch'  : Standard Ultralytics YOLOv8 (.pt) on CPU (PC & Raspberry Pi 64-bit)
+- 'onnx_dnn' : Lightweight OpenCV DNN (.onnx via cv2.dnn.readNetFromONNX) requiring
+               ZERO PyTorch/Ultralytics runtime (ideal for 32-bit Raspberry Pi OS!)
+- 'ncnn'     : Lightweight Tencent NCNN (*_ncnn_model/) for ARM NEON CPU acceleration
+- 'auto'     : Automatically selects the best compatible local model & runtime
 """
 
 import os
@@ -15,7 +19,7 @@ from typing import Any, Dict, List, NamedTuple, Optional, Tuple, Union
 import cv2
 import numpy as np
 
-# Optional PyTorch / Ultralytics imports (keeps module loadable in minimal NCNN-only environments)
+# Optional PyTorch / Ultralytics imports (not available via official wheels on 32-bit armv7l)
 try:
     import torch
 except ImportError:  # pragma: no cover
@@ -26,14 +30,14 @@ try:
 except ImportError:  # pragma: no cover
     YOLO = None  # type: ignore
 
-# Optional lightweight NCNN runtime for ARM64 Raspberry Pi deployment
+# Optional lightweight NCNN runtime
 try:
     import ncnn
 except ImportError:  # pragma: no cover
     ncnn = None  # type: ignore
 
 
-DEFAULT_IMGSZ = 320  # Optimized default resolution for Raspberry Pi 3B+ (1 GB RAM, ARM Cortex-A53)
+DEFAULT_IMGSZ = 320  # Optimized default resolution for Raspberry Pi 3B+ (1 GB RAM, Cortex-A53)
 DEFAULT_CONF = 0.25
 DEFAULT_NMS_IOU = 0.45
 
@@ -53,9 +57,7 @@ def _letterbox_image(
     new_shape: int = DEFAULT_IMGSZ,
     color: Tuple[int, int, int] = (114, 114, 114),
 ) -> Tuple[np.ndarray, float, Tuple[float, float]]:
-    """
-    Resize and pad an image cleanly while preserving aspect ratio (YOLO standard letterbox).
-    """
+    """Resize and pad an image cleanly while preserving aspect ratio (YOLO standard letterbox)."""
     shape = image.shape[:2]  # (height, width)
     ratio = min(new_shape / shape[0], new_shape / shape[1])
     new_unpad = (int(round(shape[1] * ratio)), int(round(shape[0] * ratio)))
@@ -103,11 +105,77 @@ def _parse_ncnn_param_blobs(param_path: Path) -> Tuple[str, str]:
     return input_blob, output_blob
 
 
+def _decode_yolo_output_tensor(
+    raw_output: np.ndarray,
+    img_w: int,
+    img_h: int,
+    ratio: float,
+    dw: float,
+    dh: float,
+    conf_threshold: float,
+    person_class_id: int = 0,
+    nms_iou: float = DEFAULT_NMS_IOU,
+) -> List[Dict]:
+    """
+    Decode raw YOLOv8 output tensor of shape (1, 4+nc, N) or (4+nc, N) into
+    COCO person-only bounding boxes clamped to the original image dimensions.
+    Shared by both OpenCV DNN (.onnx) and standalone NCNN backends.
+    """
+    outputs = np.asarray(raw_output)
+    if outputs.ndim == 3:
+        outputs = np.squeeze(outputs, axis=0)
+    if outputs.ndim == 2 and (
+        outputs.shape[0] < outputs.shape[1]
+        or (outputs.shape[0] == 84 and outputs.shape[1] != 84)
+    ):
+        outputs = outputs.T
+
+    boxes_xywh: List[List[float]] = []
+    confidences: List[float] = []
+
+    if outputs.ndim == 2 and outputs.shape[1] > 4 + person_class_id:
+        person_scores = outputs[:, 4 + person_class_id]
+        all_scores = outputs[:, 4:]
+        best_classes = np.argmax(all_scores, axis=1)
+
+        mask = (best_classes == person_class_id) & (person_scores >= conf_threshold)
+        filtered = outputs[mask]
+        filtered_scores = person_scores[mask]
+
+        for row, score in zip(filtered, filtered_scores):
+            cx, cy, w, h = float(row[0]), float(row[1]), float(row[2]), float(row[3])
+            x1 = (cx - w / 2.0 - dw) / ratio
+            y1 = (cy - h / 2.0 - dh) / ratio
+            bw = w / ratio
+            bh = h / ratio
+            boxes_xywh.append([x1, y1, bw, bh])
+            confidences.append(float(score))
+
+    detections: List[Dict] = []
+    if boxes_xywh:
+        indices = cv2.dnn.NMSBoxes(boxes_xywh, confidences, conf_threshold, nms_iou)
+        if len(indices) > 0:
+            for idx in np.array(indices).flatten():
+                x1, y1, bw, bh = boxes_xywh[idx]
+                bx1 = max(0, int(round(x1)))
+                by1 = max(0, int(round(y1)))
+                bx2 = min(img_w, int(round(x1 + bw)))
+                by2 = min(img_h, int(round(y1 + bh)))
+                detections.append({
+                    "bbox": [bx1, by1, bx2, by2],
+                    "confidence": confidences[idx],
+                    "class_id": person_class_id,
+                    "class_name": "person",
+                })
+
+    return detections
+
+
 class PersonDetector:
     """
-    Person detector using Ultralytics YOLO pretrained on COCO dataset.
+    Person detector using YOLOv8 pretrained on COCO dataset.
     Configured strictly for CPU execution with low-RAM edge compatibility.
-    Supports optional NCNN runtime alongside standard PyTorch CPU fallback.
+    Supports PyTorch CPU (.pt), OpenCV DNN ONNX (.onnx), and standalone NCNN.
     """
 
     # In the COCO dataset, class index 0 corresponds strictly to 'person'
@@ -120,7 +188,7 @@ class PersonDetector:
         "yolo11n.pt", "yolo11s.pt", "yolo11m.pt", "yolo11l.pt", "yolo11x.pt",
     }
 
-    VALID_BACKENDS = {"auto", "pytorch", "ncnn"}
+    VALID_BACKENDS = {"auto", "pytorch", "onnx_dnn", "ncnn"}
 
     def __init__(
         self,
@@ -135,17 +203,16 @@ class PersonDetector:
         Initialize the YOLO model for person detection on CPU.
 
         Args:
-            model_name_or_path: Path to .pt weights, model name, or exported *_ncnn_model dir.
+            model_name_or_path: Path to .pt, .onnx, model name, or exported *_ncnn_model dir.
             conf_threshold: Minimum confidence score to accept a detection (default: 0.25).
             device: Inference device ('cpu' enforced for edge compatibility).
             imgsz: Default inference resolution / image size (default: 320 for Pi 3B+).
-            backend: Inference engine selection ('auto', 'pytorch', 'ncnn').
+            backend: Inference engine selection ('auto', 'pytorch', 'onnx_dnn', 'ncnn').
             num_threads: Optional CPU thread cap (defaults to min(4, cpu_count)).
         """
         self.conf_threshold = float(conf_threshold)
         req_device = str(device).lower().strip()
         if "cuda" in req_device or req_device not in {"cpu", "auto"}:
-            # Force CPU safely on hardware without NVIDIA CUDA
             print(f"[Detector] Notice: Overriding requested device '{req_device}' -> 'cpu' (CPU-only mode).")
         self.device = "cpu"
 
@@ -160,6 +227,7 @@ class PersonDetector:
         self.model_path = Path(model_name_or_path)
         self.active_backend = "pytorch"
         self.model: Any = None
+        self._onnx_net: Any = None
         self._ncnn_net: Any = None
         self._ncnn_input_blob = "in0"
         self._ncnn_output_blob = "out0"
@@ -176,12 +244,21 @@ class PersonDetector:
             return param_path, bin_path
         return None
 
+    def _find_onnx_file(self, path: Path) -> Optional[Path]:
+        """Return valid .onnx path matching direct path or sibling <stem>.onnx."""
+        if path.is_file() and path.suffix.lower() == ".onnx":
+            return path
+        sibling = path.parent / f"{path.stem}.onnx"
+        if sibling.is_file():
+            return sibling
+        return None
+
     def _load_ncnn_backend(self, param_path: Path, bin_path: Path) -> None:
         """Load standalone NCNN network onto CPU."""
         if ncnn is None:
             raise ImportError(
                 "The 'ncnn' Python package is not installed. "
-                "Install it on Raspberry Pi / PC with: pip install ncnn"
+                "Install on 64-bit OS with: pip install ncnn"
             )
 
         net = ncnn.Net()
@@ -198,12 +275,32 @@ class PersonDetector:
             f"(threads={self.num_threads}, imgsz={self.imgsz})."
         )
 
+    def _load_onnx_dnn_backend(self, onnx_path: Path) -> None:
+        """
+        Load exported YOLOv8 ONNX weights via OpenCV DNN on CPU.
+        Requires zero PyTorch or Ultralytics installation (works on 32-bit Raspberry Pi OS!).
+        """
+        if not onnx_path.is_file():
+            raise FileNotFoundError(f"ONNX model file not found at '{onnx_path}'.")
+
+        print(f"[Detector] Loading OpenCV DNN ONNX model '{onnx_path}' on CPU (imgsz={self.imgsz})...")
+        try:
+            net = cv2.dnn.readNetFromONNX(str(onnx_path))
+            net.setPreferableBackend(cv2.dnn.DNN_BACKEND_OPENCV)
+            net.setPreferableTarget(cv2.dnn.DNN_TARGET_CPU)
+            self._onnx_net = net
+            self.active_backend = "onnx_dnn"
+        except Exception as e:
+            raise RuntimeError(f"Failed to load OpenCV DNN ONNX model '{onnx_path}': {e}") from e
+
     def _load_pytorch_backend(self, target: str) -> None:
         """Load Ultralytics PyTorch YOLO model onto CPU."""
         if YOLO is None:
             raise ImportError(
-                "The 'ultralytics' package is required for PyTorch (.pt) inference. "
-                "Run setup_pi.sh or 'pip install -r requirements-pi.txt'."
+                "The 'ultralytics' / PyTorch runtime is not installed in this Python environment "
+                "(expected on 32-bit armv7l Raspberry Pi OS, where PyTorch has no official wheels). "
+                "Export 'yolov8n.onnx' on a PC (`yolo export model=yolov8n.pt format=onnx imgsz=320 simplify=True opset=12`) "
+                "and place it inside models/ to run with the OpenCV DNN backend."
             )
 
         print(f"[Detector] Loading model '{target}' on device '{self.device}' (imgsz={self.imgsz})...")
@@ -220,15 +317,26 @@ class PersonDetector:
             ) from e
 
     def _initialize_backend(self) -> None:
-        """Resolve model files and select NCNN or PyTorch CPU backend cleanly."""
+        """Resolve model files and select OpenCV DNN ONNX, NCNN, or PyTorch CPU backend."""
         ncnn_files = self._find_ncnn_files(self.model_path)
+        onnx_file = self._find_onnx_file(self.model_path)
 
-        # Case 1: User explicitly requested NCNN or passed an NCNN folder
+        # Case 1: Explicit or direct OpenCV DNN ONNX (.onnx)
+        if self.requested_backend == "onnx_dnn" or (
+            self.requested_backend == "auto" and self.model_path.suffix.lower() == ".onnx"
+        ):
+            if onnx_file is None:
+                raise FileNotFoundError(
+                    f"OpenCV DNN ONNX backend requested, but '{self.model_path}' (.onnx) was not found. "
+                    "Export on PC using: yolo export model=yolov8n.pt format=onnx imgsz=320 simplify=True opset=12"
+                )
+            self._load_onnx_dnn_backend(onnx_file)
+            return
+
+        # Case 2: Explicit NCNN or auto-detected NCNN directory
         if self.requested_backend == "ncnn" or (self.requested_backend == "auto" and ncnn_files is not None):
-            # If user passed yolov8n.pt alongside --backend ncnn, check sibling *_ncnn_model folder
             if ncnn_files is None:
-                stem = self.model_path.stem
-                candidate_dir = self.model_path.parent / f"{stem}_ncnn_model"
+                candidate_dir = self.model_path.parent / f"{self.model_path.stem}_ncnn_model"
                 ncnn_files = self._find_ncnn_files(candidate_dir)
 
             if ncnn_files is not None and ncnn is not None:
@@ -238,25 +346,29 @@ class PersonDetector:
                 except Exception as e:
                     if self.requested_backend == "ncnn":
                         raise RuntimeError(f"Failed to load NCNN model: {e}") from e
-                    print(f"[Detector] Warning: NCNN load failed ({e}); falling back to PyTorch CPU.")
+                    print(f"[Detector] Warning: NCNN load failed ({e}); falling back.")
             elif self.requested_backend == "ncnn":
-                # Fallback via Ultralytics NCNN directory loader if available
                 if ncnn_files is not None and YOLO is not None:
                     self._load_pytorch_backend(str(ncnn_files[0].parent))
                     self.active_backend = "ncnn"
                     return
                 raise FileNotFoundError(
                     f"NCNN backend requested, but valid NCNN model files ('model.ncnn.param' and "
-                    f"'model.ncnn.bin') or the 'ncnn' package were not found for '{self.model_path}'. "
-                    f"Export on a PC using: yolo export model=yolov8n.pt format=ncnn imgsz=320"
+                    f"'model.ncnn.bin') or the 'ncnn' package were not found for '{self.model_path}'."
                 )
 
-        # Case 2: Standard PyTorch CPU backend (.pt file or official model name)
+        # Case 3: In 'auto' mode on environments without PyTorch/Ultralytics (e.g., 32-bit Pi OS),
+        # automatically select sibling OpenCV DNN .onnx weights if available!
+        if self.requested_backend == "auto" and YOLO is None and onnx_file is not None:
+            self._load_onnx_dnn_backend(onnx_file)
+            return
+
+        # Case 4: Standard PyTorch CPU backend (.pt file or official model name)
         if not self.model_path.exists():
             if self.model_path.name not in self.OFFICIAL_MODELS:
                 raise FileNotFoundError(
                     f"Model weights file not found at '{self.model_path}'. "
-                    f"Please verify the file path or place 'yolov8n.pt' inside models/."
+                    f"Please verify the file path or place weights inside models/."
                 )
             target = self.model_path.name
         else:
@@ -267,7 +379,7 @@ class PersonDetector:
     @property
     def is_cpu(self) -> bool:
         """Verify that the model is operating on CPU."""
-        if self.active_backend == "ncnn":
+        if self.active_backend in {"ncnn", "onnx_dnn"}:
             return True
         model_core = getattr(self.model, "model", None)
         if torch is not None and isinstance(model_core, torch.nn.Module):
@@ -279,6 +391,41 @@ class PersonDetector:
                 pass
         return self.device == "cpu"
 
+    def _detect_onnx_dnn(self, image: np.ndarray, conf: float, target_imgsz: int) -> DetectionResult:
+        """Run CPU inference using OpenCV DNN on an exported YOLOv8 ONNX file."""
+        start_time = time.perf_counter()
+
+        img_h, img_w = image.shape[:2]
+        padded, ratio, (dw, dh) = _letterbox_image(image, new_shape=target_imgsz)
+
+        blob = cv2.dnn.blobFromImage(
+            padded,
+            scalefactor=1.0 / 255.0,
+            size=(target_imgsz, target_imgsz),
+            swapRB=True,
+            crop=False,
+        )
+        self._onnx_net.setInput(blob)
+        raw_out = self._onnx_net.forward()
+
+        detections = _decode_yolo_output_tensor(
+            raw_output=raw_out,
+            img_w=img_w,
+            img_h=img_h,
+            ratio=ratio,
+            dw=dw,
+            dh=dh,
+            conf_threshold=conf,
+            person_class_id=self.COCO_PERSON_CLASS_ID,
+        )
+
+        inference_time = time.perf_counter() - start_time
+        return DetectionResult(
+            detections=detections,
+            count=len(detections),
+            inference_time=inference_time,
+        )
+
     def _detect_ncnn(self, image: np.ndarray, conf: float, target_imgsz: int) -> DetectionResult:
         """Run standalone NCNN inference on CPU without PyTorch tensor overhead."""
         start_time = time.perf_counter()
@@ -286,13 +433,10 @@ class PersonDetector:
         img_h, img_w = image.shape[:2]
         padded, ratio, (dw, dh) = _letterbox_image(image, new_shape=target_imgsz)
 
-        # Convert BGR -> RGB normalized float32 tensor in NCHW layout via NCNN Mat
         in_mat = ncnn.Mat.from_pixels(
             padded, ncnn.Mat.PixelType.PIXEL_BGR2RGB, target_imgsz, target_imgsz
         )
-        mean_vals = [0.0, 0.0, 0.0]
-        norm_vals = [1.0 / 255.0, 1.0 / 255.0, 1.0 / 255.0]
-        in_mat.substract_mean_normalize(mean_vals, norm_vals)
+        in_mat.substract_mean_normalize([0.0, 0.0, 0.0], [1.0 / 255.0, 1.0 / 255.0, 1.0 / 255.0])
 
         ex = self._ncnn_net.create_extractor()
         ex.input(self._ncnn_input_blob, in_mat)
@@ -300,54 +444,16 @@ class PersonDetector:
         if ret != 0:
             raise RuntimeError(f"NCNN extractor failed with error code {ret}")
 
-        outputs = np.array(out_mat)
-        if outputs.ndim == 3:
-            outputs = np.squeeze(outputs, axis=0)
-        # Expected YOLOv8 output shape: (4 + nc, num_anchors) -> transpose to (num_anchors, 4 + nc)
-        if outputs.ndim == 2 and (
-            outputs.shape[0] < outputs.shape[1]
-            or (outputs.shape[0] == 84 and outputs.shape[1] != 84)
-        ):
-            outputs = outputs.T
-
-        boxes_xywh = []
-        confidences = []
-
-        if outputs.ndim == 2 and outputs.shape[1] > 4 + self.COCO_PERSON_CLASS_ID:
-            # Extract class 0 ('person') scores directly (vectorized for ARM CPU efficiency)
-            person_scores = outputs[:, 4 + self.COCO_PERSON_CLASS_ID]
-            all_scores = outputs[:, 4:]
-            best_classes = np.argmax(all_scores, axis=1)
-
-            mask = (best_classes == self.COCO_PERSON_CLASS_ID) & (person_scores >= conf)
-            filtered = outputs[mask]
-            filtered_scores = person_scores[mask]
-
-            for row, score in zip(filtered, filtered_scores):
-                cx, cy, w, h = float(row[0]), float(row[1]), float(row[2]), float(row[3])
-                x1 = (cx - w / 2.0 - dw) / ratio
-                y1 = (cy - h / 2.0 - dh) / ratio
-                bw = w / ratio
-                bh = h / ratio
-                boxes_xywh.append([x1, y1, bw, bh])
-                confidences.append(float(score))
-
-        detections: List[Dict] = []
-        if boxes_xywh:
-            indices = cv2.dnn.NMSBoxes(boxes_xywh, confidences, conf, DEFAULT_NMS_IOU)
-            if len(indices) > 0:
-                for idx in np.array(indices).flatten():
-                    x1, y1, bw, bh = boxes_xywh[idx]
-                    bx1 = max(0, int(round(x1)))
-                    by1 = max(0, int(round(y1)))
-                    bx2 = min(img_w, int(round(x1 + bw)))
-                    by2 = min(img_h, int(round(y1 + bh)))
-                    detections.append({
-                        "bbox": [bx1, by1, bx2, by2],
-                        "confidence": confidences[idx],
-                        "class_id": self.COCO_PERSON_CLASS_ID,
-                        "class_name": "person",
-                    })
+        detections = _decode_yolo_output_tensor(
+            raw_output=np.array(out_mat),
+            img_w=img_w,
+            img_h=img_h,
+            ratio=ratio,
+            dw=dw,
+            dh=dh,
+            conf_threshold=conf,
+            person_class_id=self.COCO_PERSON_CLASS_ID,
+        )
 
         inference_time = time.perf_counter() - start_time
         return DetectionResult(
@@ -373,7 +479,6 @@ class PersonDetector:
         Returns:
             DetectionResult tuple: (detections, count, inference_time).
         """
-        # Validate image input
         if image is None:
             return DetectionResult(detections=[], count=0, inference_time=0.0)
 
@@ -388,6 +493,12 @@ class PersonDetector:
         conf = float(conf_threshold) if conf_threshold is not None else self.conf_threshold
         target_imgsz = int(imgsz) if imgsz is not None else self.imgsz
 
+        if self._onnx_net is not None and self.active_backend == "onnx_dnn":
+            try:
+                return self._detect_onnx_dnn(image, conf, target_imgsz)
+            except Exception as e:
+                raise RuntimeError(f"OpenCV DNN inference error during person detection: {e}") from e
+
         if self._ncnn_net is not None and self.active_backend == "ncnn":
             try:
                 return self._detect_ncnn(image, conf, target_imgsz)
@@ -397,7 +508,6 @@ class PersonDetector:
         start_time = time.perf_counter()
 
         try:
-            # Run inference on CPU, restricting NMS candidates strictly to the person class (ID 0)
             if torch is not None:
                 with torch.inference_mode():
                     results = self.model.predict(
@@ -424,7 +534,6 @@ class PersonDetector:
 
         detections: List[Dict] = []
 
-        # Parse detections from results
         for result in results:
             if result.boxes is None:
                 continue
@@ -433,7 +542,6 @@ class PersonDetector:
                 cls_id = int(box.cls[0].item())
                 confidence = float(box.conf[0].item())
 
-                # Validate detection strictly matches COCO person class and confidence threshold
                 if cls_id == self.COCO_PERSON_CLASS_ID and confidence >= conf:
                     coords = box.xyxy[0].tolist()
                     x1, y1, x2, y2 = [int(round(c)) for c in coords]
@@ -445,9 +553,8 @@ class PersonDetector:
                         "class_name": "person",
                     })
 
-        total_people = len(detections)
         return DetectionResult(
             detections=detections,
-            count=total_people,
+            count=len(detections),
             inference_time=inference_time,
         )

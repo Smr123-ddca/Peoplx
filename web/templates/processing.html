@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% block title %}Image Processing — Peoplx{% endblock %}
+{% block page_heading %}Image Upload &amp; Crowd Processing Workbench{% endblock %}
+
+{% block content %}
+<div class="panel">
+    <div class="panel-header">
+        <span class="panel-title">Upload Image for Crowd Estimation</span>
+        <span class="mono muted">Supported: .jpg, .jpeg, .png | Max 10 MB</span>
+    </div>
+    <div id="upload-dropzone" class="dropzone">
+        <input id="upload-file-input" type="file" accept=".jpg,.jpeg,.png" style="display: none;">
+        <div>Drop image file here or browse local device storage</div>
+        <div class="controls-bar" style="justify-content: center;">
+            <button id="upload-browse-btn" type="button" class="btn">Browse Files</button>
+            <button id="upload-reset-btn" type="button" class="btn">Clear / Reset</button>
+        </div>
+    </div>
+    <div id="upload-feedback" class="feedback" style="display: none;"></div>
+    <div class="controls-bar">
+        <label class="mono muted">Confidence Threshold:
+            <select id="cfg-conf" class="select-input">
+                <option value="0.15">0.15</option>
+                <option value="0.25" selected>0.25</option>
+                <option value="0.35">0.35</option>
+            </select>
+        </label>
+        <label class="mono muted">Input Size:
+            <select id="cfg-imgsz" class="select-input">
+                <option value="320" {% if model.imgsz == 320 %}selected{% endif %}>320x320 (Pi 3B+ Default)</option>
+                <option value="416" {% if model.imgsz == 416 %}selected{% endif %}>416x416</option>
+                <option value="640" {% if model.imgsz == 640 %}selected{% endif %}>640x640</option>
+            </select>
+        </label>
+        <button type="button" class="btn btn-primary js-process-btn" onclick="Peoplx.processSource('upload')">
+            Process Image
+        </button>
+    </div>
+</div>
+
+<div class="panel">
+    <div class="panel-header">
+        <span class="panel-title">Detection Output &amp; Parameters</span>
+        <div class="mono muted">
+            Estimated Count: <strong id="res-count">{{ state.latest_count if state.latest_count is not none else "--" }}</strong> |
+            Time: <span id="res-time">{% if state.latest_processing_time is not none %}{{ state.latest_processing_time }} s{% else %}--{% endif %}</span> |
+            Confidence: <span id="res-conf">{{ state.latest_conf if state.latest_conf is not none else model.conf }}</span> |
+            Backend: <span id="res-backend">{{ state.latest_backend or model.backend }}</span>
+        </div>
+    </div>
+    <div class="two-col">
+        <div>
+            <div class="metric-label">Original Uploaded / Source Image</div>
+            <div class="image-frame">
+                <img id="result-original-img" src="{{ state.original_preview_url or '' }}" alt="Original image" style="{% if not state.original_preview_url %}display:none;{% endif %}">
+                <span id="result-original-empty" class="muted mono" style="{% if state.original_preview_url %}display:none;{% endif %}">No image preview</span>
+            </div>
+        </div>
+        <div>
+            <div class="metric-label">Annotated Crowd Estimate</div>
+            <div class="image-frame">
+                <img id="result-annotated-img" src="{{ state.annotated_preview_url or '' }}" alt="Processed image" style="{% if not state.annotated_preview_url %}display:none;{% endif %}">
+                <span id="result-annotated-empty" class="muted mono" style="{% if state.annotated_preview_url %}display:none;{% endif %}">No processed image yet</span>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/upload.js') }}"></script>
+{% endblock %}

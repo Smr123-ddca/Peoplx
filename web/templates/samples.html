@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% block title %}Sample Images — Peoplx{% endblock %}
+{% block page_heading %}Preloaded Local Sample Images (Synced with GPIO NEXT / PREV){% endblock %}
+
+{% block content %}
+<div class="panel">
+    <div class="panel-header">
+        <span class="panel-title">Selected Sample Controller</span>
+        <span class="mono" id="sample-indicator">
+            {% if state.total_samples > 0 %}Sample {{ state.selected_sample_index + 1 }} of {{ state.total_samples }}{% else %}0 Samples{% endif %}
+        </span>
+    </div>
+
+    <div class="two-col" style="align-items: center;">
+        <div class="image-frame">
+            {% if state.selected_sample %}
+            <img id="sample-selected-preview" src="{{ state.selected_sample.url }}" alt="Selected sample">
+            {% else %}
+            <span class="muted mono">No images found in data/samples/</span>
+            {% endif %}
+        </div>
+        <div>
+            <div class="metric-label">Selected File</div>
+            <div class="mono" id="sample-filename" style="margin-bottom: 12px;">
+                {{ state.selected_sample.filename if state.selected_sample else "None" }}
+            </div>
+            <p class="muted" style="margin-bottom: 12px;">
+                Navigation stays synchronized with physical NEXT and PREV push buttons on the Raspberry Pi circuit.
+            </p>
+            <div class="controls-bar">
+                <button type="button" class="btn" onclick="Peoplx.sampleAction('/api/samples/prev')">&larr; PREV</button>
+                <button type="button" class="btn" onclick="Peoplx.sampleAction('/api/samples/next')">NEXT &rarr;</button>
+                <button type="button" class="btn btn-primary js-process-btn" onclick="Peoplx.processSource('sample')">
+                    Process Sample
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="panel">
+    <div class="panel-header">
+        <span class="panel-title">Sample Library ({{ state.total_samples }} Local Images)</span>
+        <span class="mono muted">data/samples/</span>
+    </div>
+    <div class="samples-grid">
+        {% for item in state.samples %}
+        <div class="sample-card {% if item.index == state.selected_sample_index %}selected{% endif %}"
+             data-index="{{ item.index }}"
+             onclick="Peoplx.sampleAction('/api/samples/select', {index: {{ item.index }}})">
+            <img src="{{ item.url }}" alt="{{ item.filename }}" loading="lazy">
+            <div class="sample-caption">
+                <span>#{{ item.index + 1 }}</span>
+                <span>{{ item.filename }}</span>
+            </div>
+        </div>
+        {% endfor %}
+    </div>
+</div>
+
+<div class="panel">
+    <div class="panel-header">
+        <span class="panel-title">Sample Processing Output</span>
+        <span class="mono muted">
+            Count: <strong id="res-count">{{ state.latest_count if state.latest_count is not none else "--" }}</strong> |
+            Time: <span id="res-time">{% if state.latest_processing_time is not none %}{{ state.latest_processing_time }} s{% else %}--{% endif %}</span>
+        </span>
+    </div>
+    <div class="image-frame">
+        <img id="result-annotated-img" src="{{ state.annotated_preview_url or '' }}" alt="Annotated sample output" style="{% if not state.annotated_preview_url %}display:none;{% endif %}">
+        <span id="result-annotated-empty" class="muted mono" style="{% if state.annotated_preview_url %}display:none;{% endif %}">Select a sample and click Process Sample</span>
+    </div>
+</div>
+{% endblock %}

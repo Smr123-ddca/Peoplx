@@ -217,6 +217,38 @@ class TestPersonDetectorUnit:
             assert res.detections[0]["confidence"] == pytest.approx(0.90)
             assert res.detections[0]["bbox"] == [120, 100, 200, 220]
 
+    def test_opencv_dnn_onnx_backend_with_mock(self, tmp_path):
+        """Verify OpenCV DNN ONNX backend works with zero PyTorch dependency (32-bit Pi OS fallback)."""
+        onnx_file = tmp_path / "yolov8n.onnx"
+        onnx_file.write_bytes(b"fake_onnx_bytes")
+
+        raw_out = np.zeros((1, 84, 2100), dtype=np.float32)
+        # Anchor 0: COCO person (cls 0) conf 0.88 at (160, 160, 60, 100)
+        raw_out[0, 0:4, 0] = [160.0, 160.0, 60.0, 100.0]
+        raw_out[0, 4 + 0, 0] = 0.88
+        # Anchor 1: COCO car (cls 2) conf 0.94 -> must be ignored
+        raw_out[0, 0:4, 1] = [50.0, 50.0, 30.0, 30.0]
+        raw_out[0, 4 + 2, 1] = 0.94
+
+        mock_net = MagicMock()
+        mock_net.forward.return_value = raw_out
+
+        with patch("src.detector.YOLO", None), patch("src.detector.cv2.dnn.readNetFromONNX", return_value=mock_net):
+            detector = PersonDetector(
+                model_name_or_path=tmp_path / "yolov8n.pt",
+                conf_threshold=0.25,
+                imgsz=320,
+                backend="auto",
+            )
+            assert detector.active_backend == "onnx_dnn"
+            assert detector.is_cpu is True
+
+            img = np.zeros((320, 320, 3), dtype=np.uint8)
+            res = detector.detect(img)
+            assert res.count == 1
+            assert res.detections[0]["class_id"] == 0
+            assert res.detections[0]["bbox"] == [130, 110, 190, 210]
+
 
 # =====================================================================
 # 2. REAL YOLO INFERENCE TESTS (Actual Weights & Sample Images)

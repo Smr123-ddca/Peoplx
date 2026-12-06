@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# setup_pi.sh — Beginner-Friendly Setup for Raspberry Pi 3 Model B+
-# Target Hardware: Raspberry Pi 3B+ (BCM2837B0, Quad Cortex-A53, 1 GB RAM)
-# Target OS      : Raspberry Pi OS 64-bit (aarch64) with Desktop
+# setup_pi.sh — Architecture-Aware Installer for Raspberry Pi 3 Model B+
+# Supports:
+#   - Raspberry Pi OS 32-bit with Desktop (armv7l -> OpenCV DNN ONNX backend)
+#   - Raspberry Pi OS 64-bit with Desktop (aarch64 -> PyTorch/NCNN/ONNX DNN)
 # ==============================================================================
 
 set -euo pipefail
@@ -11,22 +12,14 @@ PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$PROJECT_DIR"
 
 echo "========================================================================"
-echo "   Peoplx Crowd Estimation — Raspberry Pi 3B+ Automated Setup"
+echo "   Peoplx — Raspberry Pi 3 Model B+ Integrated Setup"
 echo "========================================================================"
 
-# 1. Check CPU architecture (must be 64-bit ARM / aarch64)
 ARCH="$(uname -m)"
-echo "[1/7] Checking system architecture: $ARCH"
-if [[ "$ARCH" != "aarch64" && "$ARCH" != "arm64" ]]; then
-    echo ""
-    echo "[ERROR] Unsupported architecture '$ARCH'."
-    echo "PyTorch and ARM64 wheels require Raspberry Pi OS (64-bit / aarch64)."
-    echo "Please flash Raspberry Pi OS (64-bit) with Desktop onto your 32 GB microSD card."
-    exit 1
-fi
+OS_INFO="$(grep '^PRETTY_NAME=' /etc/os-release 2>/dev/null | cut -d= -f2- | tr -d '"' || echo 'Linux')"
+echo "[1/7] System Architecture : $ARCH"
+echo "      Operating System    : $OS_INFO"
 
-# 2. Check Python version (>= 3.9 recommended)
-echo "[2/7] Checking Python version..."
 if ! command -v python3 >/dev/null 2>&1; then
     echo "[ERROR] python3 is not installed. Run: sudo apt update && sudo apt install -y python3"
     exit 1
@@ -34,124 +27,117 @@ fi
 
 PY_VER="$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
 PY_OK="$(python3 -c 'import sys; print(int(sys.version_info >= (3, 9)))')"
-echo "      Detected Python $PY_VER"
+echo "[2/7] Python Version      : $PY_VER"
 if [[ "$PY_OK" != "1" ]]; then
     echo "[ERROR] Python 3.9+ is required (found Python $PY_VER)."
     exit 1
 fi
 
-# 3. Check available RAM & Swap (crucial for 1 GB RAM Raspberry Pi 3B+)
-echo "[3/7] Checking RAM and Swap memory..."
 TOTAL_RAM_MB="$(free -m | awk '/^Mem:/ {print $2}')"
 TOTAL_SWAP_MB="$(free -m | awk '/^Swap:/ {print $2}')"
-echo "      Total RAM: ${TOTAL_RAM_MB} MB | Active Swap: ${TOTAL_SWAP_MB} MB"
+echo "[3/7] Memory Check        : ${TOTAL_RAM_MB} MB RAM | ${TOTAL_SWAP_MB} MB Swap"
 
 if [[ "$TOTAL_RAM_MB" -le 1200 && "$TOTAL_SWAP_MB" -lt 1024 ]]; then
     echo ""
-    echo "[WARNING] Raspberry Pi 3B+ has ~1 GB RAM and currently <1024 MB swap."
-    echo "          Installing PyTorch/Ultralytics wheels without >=1024 MB swap can freeze."
-    echo "          Recommended fix (takes 10 seconds):"
+    echo "[WARNING] Raspberry Pi 3B+ has 1 GB RAM and currently <1024 MB swap."
+    echo "          To prevent out-of-memory freezes during installation or inference:"
     echo "            sudo sed -i 's/^CONF_SWAPSIZE=.*/CONF_SWAPSIZE=2048/' /etc/dphys-swapfile"
     echo "            sudo systemctl restart dphys-swapfile"
     echo ""
-    read -r -p "Continue setup now? (y/N): " RESP || RESP="n"
-    if [[ ! "$RESP" =~ ^[Yy]$ ]]; then
-        echo "Setup paused. Increase swap above, then run ./setup_pi.sh again."
-        exit 1
-    fi
 fi
 
-# 4. Install required Raspberry Pi OS APT packages (Tkinter GUI + OpenCV libs)
-echo "[4/7] Installing Raspberry Pi OS system libraries (requires sudo)..."
+echo "[4/7] Installing Raspberry Pi OS system packages (OpenCV, GPIO, I2C, Tkinter)..."
 sudo apt update
 sudo apt install -y \
     python3-venv \
     python3-dev \
     python3-pip \
-    python3-tk \
+    python3-opencv \
+    python3-numpy \
+    python3-pandas \
     python3-pil \
-    python3-pil.imagetk \
+    python3-tk \
+    python3-gpiozero \
+    python3-rpi.gpio \
+    python3-smbus \
+    i2c-tools \
     libgl1 \
     libglib2.0-0 \
     libgomp1 \
-    libopenblas0
+    libopenblas0 || {
+        echo "[Notice] Some optional APT packages (e.g. python3-rpi.gpio on newer releases) skipped; trying minimal core list..."
+        sudo apt install -y python3-venv python3-pip python3-opencv python3-gpiozero python3-smbus libgl1 libglib2.0-0
+    }
 
-# 5. Create virtual environment inheriting system site-packages (for Tkinter access)
-echo "[5/7] Creating Python virtual environment in ./venv ..."
+# Enable I2C interface cleanly on Raspberry Pi OS for 0.96" SSD1306 OLED
+if command -v raspi-config >/dev/null 2>&1; then
+    echo "      Enabling I2C interface (for 0.96\" SSD1306 OLED @ 0x3C)..."
+    sudo raspi-config nonint do_i2c 0 2>/dev/null || true
+fi
+
+# Optional Bookworm lgpio factory package
+sudo apt install -y python3-lgpio 2>/dev/null || true
+
+echo "[5/7] Creating virtual environment (inheriting system APT packages cleanly)..."
 if [[ ! -d "$PROJECT_DIR/venv" ]]; then
     python3 -m venv --system-site-packages "$PROJECT_DIR/venv"
 fi
 # shellcheck source=/dev/null
 source "$PROJECT_DIR/venv/bin/activate"
-
 python3 -m pip install --no-cache-dir --upgrade pip setuptools wheel
 
-# 6. Install ARM64 CPU dependencies cleanly (use --no-cache-dir to protect 32 GB SD & 1 GB RAM)
-echo "[6/7] Installing CPU-only PyTorch, OpenCV, Pandas, Ultralytics, and NCNN..."
-echo "      (This may take several minutes on Raspberry Pi 3B+ — please wait...)"
+echo "[6/7] Installing Python dependencies..."
+pip install --no-cache-dir Flask>=3.0.0 Werkzeug>=3.0.0 psutil>=5.9.0 smbus2>=0.4.3 gpiozero>=2.0
 
-if ! pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu; then
-    echo "[Notice] PyTorch CPU index fallback triggered; trying default PyPI aarch64 wheels..."
-    pip install --no-cache-dir torch torchvision
-fi
-
-if ! pip install --no-cache-dir -r "$PROJECT_DIR/requirements-pi.txt"; then
-    echo ""
-    echo "[ERROR] Dependency installation failed."
-    echo "Troubleshooting tips for Raspberry Pi 3B+:"
-    echo "  1. Ensure Swap size is set to 2048 MB (/etc/dphys-swapfile)."
-    echo "  2. Check free disk space with 'df -h'."
-    echo "  3. Retry: source venv/bin/activate && pip install --no-cache-dir -r requirements-pi.txt"
-    exit 1
-fi
-
-# Verify core imports
-echo "      Verifying installed libraries..."
-python3 - <<'PYEOF'
-import cv2, numpy, pandas, torch, ultralytics
-print(f"      OpenCV: {cv2.__version__} | NumPy: {numpy.__version__} | Pandas: {pandas.__version__}")
-print(f"      PyTorch: {torch.__version__} (CUDA: {torch.cuda.is_available()}) | Ultralytics: {ultralytics.__version__}")
-try:
-    import ncnn
-    print("      NCNN runtime: Available")
-except Exception as exc:
-    print(f"      NCNN runtime: Not available ({exc}) — PyTorch CPU fallback ready")
-try:
-    import tkinter
-    print("      Tkinter GUI: Available")
-except Exception as exc:
-    print(f"      Tkinter GUI: Unavailable ({exc})")
-PYEOF
-
-# 7. Ensure dataset/output/models dirs & pre-download YOLOv8n weights for offline use
-echo "[7/7] Preparing directories and downloading YOLOv8n weights for offline operation..."
-mkdir -p "$PROJECT_DIR/models" "$PROJECT_DIR/dataset/low_density" "$PROJECT_DIR/dataset/medium_density" "$PROJECT_DIR/dataset/high_density" "$PROJECT_DIR/output"
-
-if [[ ! -f "$PROJECT_DIR/models/yolov8n.pt" ]]; then
-    python3 - <<'PYEOF'
-from pathlib import Path
-import shutil
-from ultralytics import YOLO
-
-YOLO("yolov8n.pt")
-src = Path("yolov8n.pt")
-dst = Path("models/yolov8n.pt")
-if src.exists() and not dst.exists():
-    shutil.move(str(src), str(dst))
-print("[Setup] Saved pretrained weights to models/yolov8n.pt")
-PYEOF
+if [[ "$ARCH" == "aarch64" || "$ARCH" == "arm64" ]]; then
+    echo "      Detected 64-bit ARM64 ($ARCH): Installing CPU-only PyTorch, Ultralytics & NCNN..."
+    if pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu; then
+        pip install --no-cache-dir -r "$PROJECT_DIR/requirements-pi.txt"
+        pip install --no-cache-dir "ultralytics>=8.0.0,<9.0.0" "ncnn>=1.0.20240410" || true
+    else
+        echo "[Notice] PyTorch CPU wheel install did not complete; OpenCV DNN ONNX backend remains ready."
+        pip install --no-cache-dir -r "$PROJECT_DIR/requirements-pi.txt"
+    fi
 else
-    echo "      Found existing models/yolov8n.pt"
+    echo ""
+    echo "========================================================================"
+    echo "   NOTICE: 32-BIT RASPBERRY PI OS ($ARCH) DETECTED"
+    echo "========================================================================"
+    echo "   Official PyTorch/Ultralytics pip wheels do NOT support 32-bit armv7l."
+    echo "   Instead, Peoplx uses OpenCV DNN (cv2.dnn.readNetFromONNX) with prebuilt"
+    echo "   Raspberry Pi OpenCV + GPIO libraries — ZERO PyTorch needed on the Pi!"
+    echo ""
+    echo "   REQUIRED ONE-TIME STEP ON YOUR PC/LAPTOP:"
+    echo "     1. Run on PC:  yolo export model=models/yolov8n.pt format=onnx imgsz=320 simplify=True opset=12"
+    echo "     2. Copy 'models/yolov8n.onnx' into '$PROJECT_DIR/models/yolov8n.onnx' on this Pi."
+    echo "========================================================================"
+    echo ""
+    # Install pure-Python / piwheels packages only (skip PyTorch)
+    pip install --no-cache-dir -r "$PROJECT_DIR/requirements-pi.txt" || true
 fi
+
+echo "[7/7] Preparing runtime storage directories..."
+mkdir -p "$PROJECT_DIR/models" "$PROJECT_DIR/data/samples" "$PROJECT_DIR/data/uploads" "$PROJECT_DIR/data/processed" "$PROJECT_DIR/data/history"
+
+python3 - <<'PYEOF'
+import sys
+for mod in ("flask", "cv2", "numpy", "pandas", "sqlite3", "gpiozero", "smbus2"):
+    try:
+        m = __import__(mod)
+        ver = getattr(m, "__version__", "built-in/ok")
+        print(f"      [OK] {mod}: {ver}")
+    except Exception as e:
+        print(f"      [WARN] {mod}: {e}")
+PYEOF
 
 chmod +x "$PROJECT_DIR/run_pi.sh" 2>/dev/null || true
 
 echo ""
 echo "========================================================================"
-echo "   SETUP COMPLETE FOR RASPBERRY PI 3B+!"
+echo "   SETUP COMPLETE!"
 echo "========================================================================"
 echo "Next steps:"
-echo "  1. Place images (.jpg/.jpeg/.png) into dataset/low_density, medium_density, high_density"
-echo "  2. Launch Desktop GUI : ./run_pi.sh --gui"
-echo "  3. Or run CLI directly: ./run_pi.sh --cli"
+echo "  1. If on 32-bit OS, confirm 'models/yolov8n.onnx' is copied into models/."
+echo "  2. Review BCM pin numbers in config.py before setting PEOPLX_GPIO_CONFIRMED=1."
+echo "  3. Start Web Dashboard + Hardware Manager:  ./run_pi.sh"
 echo "========================================================================"
